@@ -56,7 +56,9 @@ class ControlPanel:
         rerender_cb: Callable[[], None],
         update_output_cb: Callable,
         update_split_output_cb: Callable,
+        update_video_frame_cb: Callable,
         default_composite_depth: bool = True,
+        num_video_frames: int = 1,
     ):
         self.viser_scale_ratio = scale_ratio
         # elements holds a mapping from tag: [elements]
@@ -128,6 +130,15 @@ class ControlPanel:
             step=0.05,
             hint="Target training utilization, 0.0 is slow, 1.0 is fast. Doesn't affect final render quality",
         )
+        self._video_frame = ViewerSlider(
+            "Video frame",
+            default_value=0,
+            min_value=0,
+            max_value=num_video_frames - 1,
+            step=1,
+            cb_hook=lambda slider: [update_video_frame_cb(slider.value), rerender_cb()],
+            hint="Select video frame to render.",
+        )
         self._layer_depth = ViewerCheckbox(
             "Composite depth",
             self.default_composite_depth,
@@ -192,6 +203,7 @@ class ControlPanel:
 
         self.add_element(self._train_speed)
         self.add_element(self._train_util)
+        self.add_element(self._video_frame)
 
         with self.server.gui.add_folder("Render Options"):
             self.add_element(self._max_res)
@@ -402,6 +414,10 @@ class ControlPanel:
     @property
     def layer_depth(self):
         return self._layer_depth.value
+
+    def _change_video_frame(self, slider):
+        print("video frame changed", slider.value)
+        self.viewer.video_frame_index = slider.value
 
 
 def _get_colormap_options(dimensions: int, dtype: type) -> List[Colormaps]:

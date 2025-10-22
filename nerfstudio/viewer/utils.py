@@ -20,6 +20,7 @@ from typing import Any, List, Literal, Optional, Tuple, Type, Union
 
 import numpy as np
 import torch
+from apriori.nerfstudio.video_cameras import VideoCameras
 from jaxtyping import Float
 from torch import nn
 
@@ -44,6 +45,9 @@ class CameraState:
     """The rendering time of the camera state."""
     idx: int = 0
     """The index of the current camera."""
+
+    video_frame_index: int = 0
+    """The index of the frame in a video sequence."""
 
 
 def get_camera(
@@ -72,7 +76,7 @@ def get_camera(
         fx = intrinsics_matrix[0, 0]
         fy = intrinsics_matrix[1, 1]
 
-    camera = Cameras(
+    camera = VideoCameras(
         fx=fx,
         fy=fy,
         cx=pp_w,
@@ -81,6 +85,7 @@ def get_camera(
         camera_to_worlds=camera_state.c2w.to(torch.float32)[None, ...],
         times=torch.tensor([camera_state.time], dtype=torch.float32),
         metadata={"cam_idx": camera_state.idx},
+        video_frame_index=torch.tensor([[camera_state.video_frame_index]], dtype=torch.int32),
     )
     return camera
 

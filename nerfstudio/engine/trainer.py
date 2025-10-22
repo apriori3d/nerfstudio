@@ -83,6 +83,7 @@ class TrainerConfig(ExperimentConfig):
     load_checkpoint: Optional[Path] = None
     """Path to checkpoint file."""
     log_gradients: bool = False
+    global_gradient_accumulation_steps: int = 1
     """Optionally log gradients during training"""
     gradient_accumulation_steps: Dict[str, int] = field(default_factory=lambda: {})
     """Number of steps to accumulate gradients over. Contains a mapping of {param_group:num}"""
@@ -126,7 +127,16 @@ class Trainer:
         self.training_state: Literal["training", "paused", "completed"] = (
             "paused" if self.config.start_paused else "training"
         )
-        self.gradient_accumulation_steps: DefaultDict = defaultdict(lambda: 1)
+        self.gradient_accumulation_steps: DefaultDict = defaultdict(
+            lambda: config.global_gradient_accumulation_steps
+            )
+        if (
+            config.global_gradient_accumulation_steps > 1
+            and len(self.config.gradient_accumulation_steps) > 1
+        ):
+            raise ValueError("Only global_gradient_accumulation_steps or "
+                             "gradient_accumulation_steps should be set.")
+
         self.gradient_accumulation_steps.update(self.config.gradient_accumulation_steps)
 
         if self.device == "cpu":
@@ -501,6 +511,10 @@ class Trainer:
         with torch.autocast(device_type=cpu_or_cuda_str, enabled=self.mixed_precision):
             _, loss_dict, metrics_dict = self.pipeline.get_train_loss_dict(step=step)
             loss = functools.reduce(torch.add, loss_dict.values())
+
+        if self.config.global_gradient_accumulation_steps > 1:
+            loss = loss / self.config.global_gradient_accumulation_steps
+
         self.grad_scaler.scale(loss).backward()  # type: ignore
         needs_step = [
             group

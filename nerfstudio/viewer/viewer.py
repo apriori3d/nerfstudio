@@ -110,6 +110,9 @@ class Viewer:
         self.last_move_time = 0
         # track the camera index that last being clicked
         self.current_camera_idx = 0
+        # add support for video sequences
+        self.video_frame_index = 0
+        self._camera_visibility = True
 
         self.viser_server = viser.ViserServer(host=config.websocket_host, port=websocket_port)
         # Set the name of the URL either to the share link if available, or the localhost
@@ -205,7 +208,9 @@ class Viewer:
                 self._trigger_rerender,
                 self._output_type_change,
                 self._output_split_type_change,
+                self._output_video_frame_change,
                 default_composite_depth=self.config.default_composite_depth,
+                num_video_frames=self.pipeline.datamanager.train_dataset.num_video_frames
             )
         config_path = self.log_filename.parents[0] / "config.yml"
         with tabs.add_tab("Render", viser.Icon.CAMERA):
@@ -334,6 +339,7 @@ class Viewer:
                 if camera_type == "Equirectangular"
                 else assert_never(camera_type),
                 idx=self.current_camera_idx,
+                video_frame_index=self.video_frame_index,
             )
         else:
             camera_state = CameraState(
@@ -342,6 +348,7 @@ class Viewer:
                 c2w=c2w,
                 camera_type=CameraType.PERSPECTIVE,
                 idx=self.current_camera_idx,
+                video_frame_index=self.video_frame_index,
             )
         return camera_state
 
@@ -365,14 +372,24 @@ class Viewer:
     def set_camera_visibility(self, visible: bool) -> None:
         """Toggle the visibility of the training cameras."""
         with self.viser_server.atomic():
+            cameras = self.pipeline.datamanager.train_dataset.cameras
+            is_video_cameras = hasattr(cameras, "video_frame_index")
+
             for idx in self.camera_handles:
-                self.camera_handles[idx].visible = visible
+                self.camera_handles[idx].visible = (
+                        visible
+                        and is_video_cameras
+                        and cameras[idx].video_frame_index.item() == self.video_frame_index
+                )
+            self._camera_visibility = visible
 
     def update_camera_poses(self):
         # TODO this fn accounts for like ~5% of total train time
         # Update the train camera locations based on optimization
         assert self.camera_handles is not None
-        if hasattr(self.pipeline.model, "camera_optimizer"):
+        if hasattr(self.pipeline.datamanager, "train_camera_optimizer"):
+            camera_optimizer = self.pipeline.datamanager.train_camera_optimizer
+        elif hasattr(self.pipeline.model, "camera_optimizer"):
             camera_optimizer = self.pipeline.model.camera_optimizer
         else:
             return
@@ -413,6 +430,10 @@ class Viewer:
     def _output_split_type_change(self, _):
         self.output_split_type_changed = True
 
+    def _output_video_frame_change(self, index: int):
+        self.video_frame_index = index
+        self.set_camera_visibility(self._camera_visibility)
+
     def _pick_drawn_image_idxs(self, total_num: int) -> list[int]:
         """Determine indicies of images to display in viewer.
 
@@ -448,18 +469,26 @@ class Viewer:
         for idx in image_indices:
             image = train_dataset[idx]["image"]
             camera = train_dataset.cameras[idx]
+            is_video_camera = hasattr(camera, "video_frame_index")
+
             image_uint8 = (image * 255).detach().type(torch.uint8)
-            image_uint8 = image_uint8.permute(2, 0, 1)
+
+            #image_uint8 = image_uint8.permute(2, 0, 1)
 
             # torchvision can be slow to import, so we do it lazily.
-            import torchvision
+            #import torchvision
 
-            image_uint8 = torchvision.transforms.functional.resize(image_uint8, 100, antialias=None)  # type: ignore
-            image_uint8 = image_uint8.permute(1, 2, 0)
+            #image_uint8 = torchvision.transforms.functional.resize(image_uint8, 100, antialias=None)  # type: ignore
+            #image_uint8 = image_uint8.permute(1, 2, 0)
+
             image_uint8 = image_uint8.cpu().numpy()
             c2w = camera.camera_to_worlds.cpu().numpy()
             R = vtf.SO3.from_matrix(c2w[:3, :3])
             R = R @ vtf.SO3.from_x_radians(np.pi)
+            visible = (
+                not is_video_camera
+                or camera.video_frame_index.item() == self.video_frame_index
+            )
             camera_handle = self.viser_server.scene.add_camera_frustum(
                 name=f"/cameras/camera_{idx:05d}",
                 fov=float(2 * np.arctan((camera.cx / camera.fx[0]).cpu())),
@@ -468,6 +497,7 @@ class Viewer:
                 image=image_uint8,
                 wxyz=R.wxyz,
                 position=c2w[:3, 3] * VISER_NERFSTUDIO_SCALE_RATIO,
+                visible=visible,
             )
 
             def create_on_click_callback(capture_idx):
